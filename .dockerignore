@@ -1,0 +1,9 @@
+.git
+.aws
+.env
+.dev
+target
+**/node_modules
+dashboard/dist
+**/*.db
+cookies.txt

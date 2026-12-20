@@ -8,12 +8,13 @@ RUN bun run build
 
 # Stage 2 - Build Rust server 
 FROM rust:1.95-slim AS rust-builder
-RUN apt-get update && apt-get install -y protobuf-compiler pkg-config && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y protobuf-compiler pkg-config cmake && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY proto/ proto/
-RUN cargo build --release -p raven-server
+COPY .sqlx/ .sqlx/
+RUN SQLX_OFFLINE=true cargo build --locked --release -p raven-server
 
 # Stage 3 -Runtime
 FROM debian:trixie-slim
@@ -21,7 +22,8 @@ RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/
 RUN mkdir -p /var/lib/raven /etc/raven
 
 COPY --from=rust-builder /app/target/release/raven-server /usr/local/bin/raven-server
-COPY --from=dashboard-builder /app/dashboard/dist /opt/raven/dashboard
+WORKDIR /opt/raven
+COPY --from=dashboard-builder /app/dashboard/dist dashboard/dist
 
 ENV RUST_LOG=raven_server=info
 

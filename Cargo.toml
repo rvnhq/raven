@@ -6,7 +6,7 @@ members = ["crates/raven-agent", "crates/raven-server", "crates/raven-proto"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/bakayu/raven"
+repository = "https://github.com/rvnhq/raven"
 
 [workspace.dependencies]
 # runtime

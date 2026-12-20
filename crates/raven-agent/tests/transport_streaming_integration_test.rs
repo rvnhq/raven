@@ -247,7 +247,7 @@ fn log_event(line: String) -> AgentEvent {
 
 fn ensure_rustls_provider() {
     RUSTLS_PROVIDER_INIT.call_once(|| {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
         provider
             .install_default()
             .expect("install rustls crypto provider");

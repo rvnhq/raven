@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use clap::Parser;
+use secrecy::ExposeSecret;
 use tracing::info;
 
 use raven_agent::{AgentConfig, init_subscriber, run_agent};
@@ -15,6 +16,12 @@ struct Cli {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let cfg = Arc::new(AgentConfig::load(&cli.config)?);
+
+    anyhow::ensure!(
+        !cfg.server.token.expose_secret().trim().is_empty(),
+        "server.token is empty in the effective agent configuration for {}",
+        cli.config.display()
+    );
 
     init_subscriber(&cfg.logging.service_name, &cfg.logging.level)?;
 
