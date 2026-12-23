@@ -10,7 +10,10 @@ use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 
-use crate::state::AppState;
+use crate::{
+    error::{AppError, AppResult},
+    state::AppState,
+};
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new().route("/logs", axum::routing::get(ws_logs))
@@ -18,16 +21,23 @@ pub fn router() -> axum::Router<AppState> {
 
 #[derive(Debug, Deserialize)]
 struct LogWsQuery {
-    host: Option<String>,
+    host: String,
     app: Option<String>,
 }
 
 async fn ws_logs(
     State(state): State<AppState>,
-    Query(query): Query<LogWsQuery>,
+    Query(mut query): Query<LogWsQuery>,
     ws: WebSocketUpgrade,
-) -> Response {
-    ws.on_upgrade(move |socket| handle_logs_socket(socket, state, query))
+) -> AppResult<Response> {
+    let host = query.host.trim();
+    if host.is_empty() || host == "*" {
+        return Err(AppError::Validation(
+            "a hostname is required for live tail".into(),
+        ));
+    }
+    query.host = host.to_owned();
+    Ok(ws.on_upgrade(move |socket| handle_logs_socket(socket, state, query)))
 }
 
 async fn handle_logs_socket(socket: WebSocket, state: AppState, query: LogWsQuery) {
@@ -39,8 +49,7 @@ async fn handle_logs_socket(socket: WebSocket, state: AppState, query: LogWsQuer
             recv = rx.recv() => {
                 match recv {
                     Ok(batch) => {
-                        if let Some(host) = query.host.as_deref()
-                            && batch.hostname != host {
+                        if batch.hostname != query.host {
                                 continue;
                             }
                         if let Some(app) = query.app.as_deref()

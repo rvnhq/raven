@@ -47,7 +47,7 @@ function CustomTooltip({
       }}
     >
       <div style={{ color: "var(--text-muted)", marginBottom: 4 }}>
-        {ts ? format(new Date(ts * 1000), "HH:mm:ss") : ""}
+        {ts != null ? format(new Date(ts * 1000), "dd MMM yyyy HH:mm:ss") : ""}
       </div>
       <div style={{ color: "var(--text-primary)", fontWeight: 500 }}>
         {formatValue ? formatValue(val) : `${val.toFixed(1)}${unit ?? "%"}`}

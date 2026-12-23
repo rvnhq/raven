@@ -9,6 +9,50 @@ async function handleJSON(res: Response) {
   }
 }
 
+let currentToken: string | null = null;
+let sessionVersion = 0;
+const tokenListeners = new Set<(token: string | null) => void>();
+
+export function subscribeToAccessToken(listener: (token: string | null) => void) {
+  tokenListeners.add(listener);
+  return () => { tokenListeners.delete(listener); };
+}
+
+export function setSessionToken(token: string | null) {
+  sessionVersion++;
+  publishToken(token);
+}
+
+function publishToken(token: string | null) {
+  currentToken = token;
+  tokenListeners.forEach((listener) => listener(token));
+}
+
+async function authorizedFetch(url: string, options: RequestInit) {
+  const headers = new Headers(options.headers);
+  const token = currentToken;
+  const version = sessionVersion;
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(url, { ...options, headers });
+  if (response.status !== 401 || !token || version !== sessionVersion) return response;
+
+  if (currentToken === token) {
+    try {
+      await refresh();
+    } catch (error) {
+      if (error instanceof SessionRejected && version === sessionVersion) {
+        setSessionToken(null);
+        return response;
+      }
+      throw error;
+    }
+  }
+  if (!currentToken || version !== sessionVersion) return response;
+
+  headers.set("Authorization", `Bearer ${currentToken}`);
+  return fetch(url, { ...options, headers });
+}
+
 // ─── Types ──────────────────────────────────────────────────────────────────────
 
 export type Agent = {
@@ -132,11 +176,14 @@ export async function login(username: string, password: string) {
   return data as { access_token: string };
 }
 
+class SessionRejected extends Error {}
+
 let refreshPromise: Promise<{ access_token: string }> | null = null;
 
 export async function refresh() {
   if (refreshPromise) return refreshPromise;
-  
+  const version = sessionVersion;
+
   refreshPromise = (async () => {
     try {
       const res = await fetch(`/api/auth/refresh`, {
@@ -144,8 +191,13 @@ export async function refresh() {
         credentials: "include",
       });
       const data = await handleJSON(res);
+      if (res.status === 401 || res.status === 403) {
+        throw new SessionRejected(data?.message || res.statusText);
+      }
       if (!res.ok) throw new Error(data?.message || res.statusText);
-      return data as { access_token: string };
+      const refreshed = data as { access_token: string };
+      if (currentToken && sessionVersion === version) publishToken(refreshed.access_token);
+      return refreshed;
     } finally {
       refreshPromise = null;
     }
@@ -177,7 +229,7 @@ export async function checkSetup(): Promise<{ needs_setup: boolean }> {
 // ─── Agents ─────────────────────────────────────────────────────────────────────
 
 export async function getAgents(accessToken: string) {
-  const res = await fetch(`/api/agents`, {
+  const res = await authorizedFetch(`/api/agents`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -186,7 +238,7 @@ export async function getAgents(accessToken: string) {
 }
 
 export async function deleteAgent(accessToken: string, id: string) {
-  const res = await fetch(`/api/agents/${encodeURIComponent(id)}`, {
+  const res = await authorizedFetch(`/api/agents/${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -197,7 +249,7 @@ export async function deleteAgent(accessToken: string, id: string) {
 // ─── Agent Tokens ────────────────────────────────────────────────────────────────
 
 export async function listAgentTokens(accessToken: string) {
-  const res = await fetch(`/api/agents/tokens`, {
+  const res = await authorizedFetch(`/api/agents/tokens`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -206,7 +258,7 @@ export async function listAgentTokens(accessToken: string) {
 }
 
 export async function createAgentToken(accessToken: string, name: string) {
-  const res = await fetch(`/api/agents/tokens`, {
+  const res = await authorizedFetch(`/api/agents/tokens`, {
     method: "POST",
     credentials: "include",
     headers: {
@@ -221,7 +273,7 @@ export async function createAgentToken(accessToken: string, name: string) {
 }
 
 export async function revokeAgentToken(accessToken: string, id: string) {
-  const res = await fetch(`/api/agents/tokens/${encodeURIComponent(id)}`, {
+  const res = await authorizedFetch(`/api/agents/tokens/${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -249,7 +301,7 @@ export async function getMetrics(
   const metricsList = ["cpu", "memory", "memory_total", "memory_used", "disk", "disk_total", "disk_used", "network_rx", "network_tx", "load_avg"];
   const promises = metricsList.map(async (metric) => {
     const params = new URLSearchParams({ host: hostname, range: timeRange, metric });
-    const res = await fetch(`/api/metrics?${params}`, {
+    const res = await authorizedFetch(`/api/metrics?${params}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     const data = await handleJSON(res);
@@ -273,6 +325,7 @@ export type LogQuery = {
   to?: string;
   limit?: number;
   offset?: number;
+  includeTotal?: boolean;
 };
 
 export async function getLogs(
@@ -289,8 +342,9 @@ export async function getLogs(
   if (query.to) params.append("to", query.to);
   if (query.limit) params.append("limit", String(query.limit));
   if (query.offset) params.append("offset", String(query.offset));
+  if (query.includeTotal) params.append("include_total", "true");
 
-  const res = await fetch(`/api/logs?${params}`, {
+  const res = await authorizedFetch(`/api/logs?${params}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -303,7 +357,7 @@ export async function getLogs(
 // ─── Users ──────────────────────────────────────────────────────────────────────
 
 export async function getMe(accessToken: string) {
-  const res = await fetch(`/api/users/me`, {
+  const res = await authorizedFetch(`/api/users/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -315,7 +369,7 @@ export async function updateMe(
   accessToken: string,
   body: { username?: string; email?: string },
 ) {
-  const res = await fetch(`/api/users/me`, {
+  const res = await authorizedFetch(`/api/users/me`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -333,7 +387,7 @@ export async function changePassword(
   current_password: string,
   new_password: string,
 ) {
-  const res = await fetch(`/api/users/me/password`, {
+  const res = await authorizedFetch(`/api/users/me/password`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -346,7 +400,7 @@ export async function changePassword(
 }
 
 export async function listUsers(accessToken: string) {
-  const res = await fetch(`/api/users`, {
+  const res = await authorizedFetch(`/api/users`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -358,7 +412,7 @@ export async function createUser(
   accessToken: string,
   body: { username: string; email?: string; password: string; role: "admin" | "member" },
 ) {
-  const res = await fetch(`/api/users`, {
+  const res = await authorizedFetch(`/api/users`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -376,7 +430,7 @@ export async function updateUser(
   id: string,
   body: { username?: string; email?: string; role?: "admin" | "member" },
 ) {
-  const res = await fetch(`/api/users/${encodeURIComponent(id)}`, {
+  const res = await authorizedFetch(`/api/users/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
@@ -390,7 +444,7 @@ export async function updateUser(
 }
 
 export async function deleteUser(accessToken: string, id: string) {
-  const res = await fetch(`/api/users/${encodeURIComponent(id)}`, {
+  const res = await authorizedFetch(`/api/users/${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -401,7 +455,7 @@ export async function deleteUser(accessToken: string, id: string) {
 // ─── Alerts ─────────────────────────────────────────────────────────────────────
 
 export async function listAlertRules(accessToken: string) {
-  const res = await fetch(`/api/alerts/rules`, {
+  const res = await authorizedFetch(`/api/alerts/rules`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -410,7 +464,7 @@ export async function listAlertRules(accessToken: string) {
 }
 
 export async function listAlertEvents(accessToken: string) {
-  const res = await fetch(`/api/alerts/events`, {
+  const res = await authorizedFetch(`/api/alerts/events`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -419,7 +473,7 @@ export async function listAlertEvents(accessToken: string) {
 }
 
 export async function listNotificationChannels(accessToken: string) {
-  const res = await fetch(`/api/alerts/channels`, {
+  const res = await authorizedFetch(`/api/alerts/channels`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   const data = await handleJSON(res);
@@ -431,13 +485,10 @@ export async function listNotificationChannels(accessToken: string) {
 
 export function openLogTail(
   hostname: string,
-  app: string,
   onLine: (entry: LogEntry) => void,
 ): WebSocket {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const params = new URLSearchParams();
-  if (hostname && hostname !== "*") params.append("host", hostname);
-  if (app && app !== "*") params.append("app", app);
+  const params = new URLSearchParams({ host: hostname });
   const ws = new WebSocket(`${proto}://${location.host}/api/ws/logs?${params}`);
   ws.onmessage = (ev) => {
     try {

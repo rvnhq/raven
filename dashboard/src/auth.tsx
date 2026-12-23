@@ -12,6 +12,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const navigate = useNavigate();
 
+  useEffect(() => api.subscribeToAccessToken((token) => {
+    setAccessToken(token);
+    if (!token) setUser(null);
+  }), []);
+
   useEffect(() => {
     (async () => {
       try {
@@ -25,7 +30,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         // Try to restore session from cookie
         const res = await api.refresh();
-        setAccessToken(res.access_token);
+        api.setSessionToken(res.access_token);
 
         // Fetch current user profile
         try {
@@ -35,7 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // not critical
         }
       } catch {
-        setAccessToken(null);
+        api.setSessionToken(null);
         setUser(null);
       } finally {
         setReady(true);
@@ -45,7 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function login(username: string, password: string) {
     const res = await api.login(username, password);
-    setAccessToken(res.access_token);
+    api.setSessionToken(res.access_token);
     try {
       const me = await api.getMe(res.access_token);
       setUser(me);
@@ -55,7 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function setup(username: string, password: string) {
     const res = await api.setup(username, password);
-    setAccessToken(res.access_token);
+    api.setSessionToken(res.access_token);
     setNeedsSetup(false);
     try {
       const me = await api.getMe(res.access_token);
@@ -66,7 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function refresh() {
     const res = await api.refresh();
-    setAccessToken(res.access_token);
+    api.setSessionToken(res.access_token);
     try {
       const me = await api.getMe(res.access_token);
       setUser(me);
@@ -74,11 +79,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
+    api.setSessionToken(null);
     try {
       await api.logout();
     } finally {
-      setAccessToken(null);
-      setUser(null);
       navigate("/login");
     }
   }

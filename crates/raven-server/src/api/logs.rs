@@ -26,10 +26,12 @@ struct LogsQuery {
     to: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
+    include_total: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct LogRow {
+    #[serde(rename(deserialize = "timestamp_utc"))]
     timestamp: String,
     hostname: String,
     app: String,
@@ -51,37 +53,57 @@ async fn get_logs(
     let limit = query.limit.unwrap_or(1000).min(5000);
     let offset = query.offset.unwrap_or(0);
 
-    let mut sql = format!(
-        "SELECT timestamp, hostname, app, file, stream, line FROM logs WHERE timestamp >= toDateTime64('{}', 3, 'UTC') AND timestamp <= toDateTime64('{}', 3, 'UTC')",
-        from.format("%Y-%m-%d %H:%M:%S"),
-        to.format("%Y-%m-%d %H:%M:%S")
+    let mut filter = format!(
+        "FROM logs WHERE timestamp >= toDateTime64('{}', 3, 'UTC') AND timestamp <= toDateTime64('{}', 3, 'UTC')",
+        from.format("%Y-%m-%d %H:%M:%S%.3f"),
+        to.format("%Y-%m-%d %H:%M:%S%.3f")
     );
 
     if let Some(host) = query.host.as_deref() {
-        sql.push_str(&format!(" AND hostname = '{}'", escape_sql(host)));
+        filter.push_str(&format!(" AND hostname = '{}'", escape_sql(host)));
     }
     if let Some(app) = query.app.as_deref() {
-        sql.push_str(&format!(" AND app = '{}'", escape_sql(app)));
+        filter.push_str(&format!(" AND app = '{}'", escape_sql(app)));
     }
     if let Some(stream) = query.stream.as_deref() {
-        sql.push_str(&format!(" AND stream = '{}'", escape_sql(stream)));
+        filter.push_str(&format!(" AND stream = '{}'", escape_sql(stream)));
     }
     if let Some(search) = query.search.as_deref() {
-        sql.push_str(&format!(" AND line ILIKE '%{}%'", escape_sql(search)));
+        filter.push_str(&format!(" AND line ILIKE '%{}%'", escape_sql(search)));
     }
 
-    sql.push_str(&format!(
-        " ORDER BY timestamp ASC LIMIT {} OFFSET {} FORMAT JSONEachRow",
-        limit, offset
-    ));
+    let page_sql = format!(
+        "SELECT concat(replaceOne(toString(timestamp, 'UTC'), ' ', 'T'), 'Z') AS timestamp_utc,
+                hostname, app, file, stream, line
+         {filter}
+         ORDER BY logs.timestamp DESC, hostname, app, file, stream, line
+         LIMIT {limit} OFFSET {offset} FORMAT JSONEachRow"
+    );
 
-    let rows = state.ch_client.query_logs(&sql).await?;
+    let (rows, total) = if query.include_total.unwrap_or(false) {
+        let count_sql = format!("SELECT toString(count()) AS total {filter} FORMAT JSONEachRow");
+        let (rows, count) = tokio::try_join!(
+            state.ch_client.query_logs(&page_sql),
+            state.ch_client.query_logs(&count_sql),
+        )?;
+        let total = count
+            .first()
+            .and_then(|row| row["total"].as_str())
+            .and_then(|total| total.parse::<u64>().ok())
+            .ok_or_else(|| AppError::ClickHouse("invalid log count response".into()))?;
+        (rows, Some(total))
+    } else {
+        (state.ch_client.query_logs(&page_sql).await?, None)
+    };
     let parsed: Vec<LogRow> = rows
         .into_iter()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
 
-    Ok(Json(serde_json::to_value(parsed)?))
+    Ok(Json(match total {
+        Some(total) => serde_json::json!({ "logs": parsed, "total": total }),
+        None => serde_json::to_value(parsed)?,
+    }))
 }
 
 fn escape_sql(value: &str) -> String {
@@ -93,17 +115,25 @@ fn resolve_time_window(
     from: Option<&str>,
     to: Option<&str>,
 ) -> AppResult<(DateTime<Utc>, DateTime<Utc>)> {
-    if let (Some(from), Some(to)) = (from, to) {
+    let to = match to {
+        Some(to) => DateTime::parse_from_rfc3339(to)
+            .map_err(|e| AppError::Validation(format!("invalid to timestamp: {e}")))?
+            .with_timezone(&Utc),
+        None => Utc::now(),
+    };
+
+    if let Some(from) = from {
         let from = DateTime::parse_from_rfc3339(from)
             .map_err(|e| AppError::Validation(format!("invalid from timestamp: {e}")))?
             .with_timezone(&Utc);
-        let to = DateTime::parse_from_rfc3339(to)
-            .map_err(|e| AppError::Validation(format!("invalid to timestamp: {e}")))?
-            .with_timezone(&Utc);
+        if from > to {
+            return Err(AppError::Validation(
+                "from timestamp is after to timestamp".into(),
+            ));
+        }
         return Ok((from, to));
     }
 
-    let to = Utc::now();
     let from = match range.unwrap_or("1h") {
         "5m" => to - Duration::minutes(5),
         "15m" => to - Duration::minutes(15),
@@ -125,6 +155,31 @@ mod tests {
     fn resolves_default_range() {
         let (from, to) = resolve_time_window(Some("5m"), None, None).expect("resolve range");
         assert!(to > from);
+    }
+
+    #[test]
+    fn anchors_relative_range_for_subsequent_pages() {
+        let to = "2026-12-23T12:00:00.123+05:30";
+        let (start, end) = resolve_time_window(Some("1h"), None, Some(to)).unwrap();
+        assert_eq!(start.to_rfc3339(), "2026-12-23T05:30:00.123+00:00");
+        assert_eq!(end.to_rfc3339(), "2026-12-23T06:30:00.123+00:00");
+    }
+
+    #[test]
+    fn exposes_normalized_timestamp_under_existing_field_name() {
+        let row: LogRow = serde_json::from_value(serde_json::json!({
+            "timestamp_utc": "2026-12-23T06:30:00.123Z",
+            "hostname": "arc1",
+            "app": "route53-backend",
+            "file": "",
+            "stream": "stdout",
+            "line": "request"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["timestamp"],
+            "2026-12-23T06:30:00.123Z"
+        );
     }
 
     #[test]

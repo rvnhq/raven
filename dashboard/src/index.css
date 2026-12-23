@@ -133,7 +133,8 @@ code, pre, .mono {
   color: var(--text-primary);
   border-color: var(--border);
 }
-.btn-secondary:hover { background: var(--accent-muted); border-color: #333; }
+.btn-secondary:hover:not(:disabled) { background: var(--accent-muted); border-color: #333; }
+.btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .btn-ghost {
   background: transparent;
@@ -550,4 +551,93 @@ code, pre, .mono {
   font-size: 13px;
   color: var(--text-muted);
   max-width: 320px;
+}
+
+.log-grid {
+  display: grid;
+  grid-template-columns: var(--log-column-widths);
+  gap: 0 12px;
+  padding-inline: 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.log-grid-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font: 12px/1.6 var(--font-mono);
+}
+
+.log-grid-heading {
+  position: relative;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.log-grid-cell {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-grid-row {
+  padding-block: 3px;
+  font: 12px/1.6 var(--font-mono);
+}
+
+.log-column-resize {
+  position: absolute;
+  inset: 0 -6px 0 auto;
+  width: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.log-column-resize::after {
+  content: "";
+  position: absolute;
+  inset: 5px 5px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.log-column-resize:hover::after,
+.log-column-resize:focus-visible::after {
+  border-color: var(--accent);
+}
+
+.log-host-menu {
+  position: absolute;
+  inset: calc(100% + 4px) 0 auto;
+  z-index: 3;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+}
+
+.log-host-menu [role="option"] {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.log-host-menu [role="option"]:hover,
+.log-host-menu [aria-selected="true"] {
+  background: var(--bg-card-hover);
 }
